@@ -1,4 +1,6 @@
-# Alt-Robo-Macro [Check Releases to Install]
+# Alt-Robo-Macro [Check Releases to Install or Click Below]
+[![Download](https://img.shields.io/github/v/release/spctrl1/Alt-Robo-Macro?label=Download&style=for-the-badge)](https://github.com/spctrl1/Alt-Robo-Macro/releases/latest)
+
 Macro for running fuzzy Alts for RBC, can also be used for boosting if preferred, code can be modified for personal needs. 
 
 <img width="413" height="306" alt="image" src="https://github.com/user-attachments/assets/91c24e36-02a4-451d-adbd-4b51bc735614" />
