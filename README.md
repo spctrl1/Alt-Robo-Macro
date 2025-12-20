@@ -11,6 +11,6 @@ Haste: If you are using multiple haste producers, set a lower drift check time s
 
 Images: You can swap out image.png with your own picture if you want.
 
-Browsers: If your browser isn't closing automatically, checking lines 63–75 to make sure your specific browser .exe is listed.
+Browsers: If your browser isn't closing automatically, check lines 63–75 to make sure your specific browser .exe is listed.
 
 
