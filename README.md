@@ -5,7 +5,7 @@
 
 Macro for running fuzzy alts for RBC (can also be used for boosting).
 
-![Menu Preview](<img width="609" height="414" alt="image" src="https://github.com/user-attachments/assets/92e93052-7669-476c-8196-94a8817ea321" />)
+<img width="609" height="414" alt="image" src="https://github.com/user-attachments/assets/4b2a8de5-9f62-4b08-a331-90530a364443" />
 
 
 ## Requirements
