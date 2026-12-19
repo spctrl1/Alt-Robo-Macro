@@ -5,7 +5,8 @@
 
 Macro for running fuzzy alts for RBC (can also be used for boosting).
 
-![Menu Preview](menu.png)
+![Menu Preview](<img width="609" height="414" alt="image" src="https://github.com/user-attachments/assets/92e93052-7669-476c-8196-94a8817ea321" />)
+
 
 ## Requirements
 
@@ -20,8 +21,6 @@ Macro for running fuzzy alts for RBC (can also be used for boosting).
 4. Double-click `RoboAltMacro.ahk` to open the menu.
 
 ## How to Use
-
-<img width="609" height="414" alt="image" src="https://github.com/user-attachments/assets/0945ae39-36ce-480c-a315-6ee0f3878250" /> 
 
 1. **(Optional) Private Server Link:** Paste your private server link and press `Launch` (or the Link hotkey) to open it. Check `Close browser after launch` if you want your browser closed automatically after 8 seconds.
 2. **Place your alt:** Move your alt onto your sprinkler in the field. Zoom out and align your camera so you can see as much of the field as possible.
