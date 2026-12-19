@@ -1,0 +1,756 @@
+#Requires AutoHotkey v2.0
+
+#Requires AutoHotkey v2.0+
+#SingleInstance Force
+
+CoordMode "Pixel", "Client"
+CoordMode "Mouse", "Client"
+
+; ============================================================================
+; Detect Optional ImagePut Library (Auto-Fallback to Native PixelSearch)
+; ============================================================================
+Global _IPB := ""
+try {
+    _ipbName := "ImagePutBuffer"
+    if IsSet(%_ipbName%) && HasMethod(%_ipbName%)
+        _IPB := %_ipbName%
+}
+
+; ============================================================================
+; Globals & Defaults
+; ============================================================================
+Global IniFile        := A_ScriptDir "\settings.ini"
+Global MacroState     := "Idle"       ; "Idle" | "Running" | "Paused"
+Global isDrifting     := false
+Global DriftTriggered := false
+Global LoopActive     := false
+Global NeedsInit      := true
+Global LastRandKey    := ""
+
+SavedLink            := ""
+SavedClose           := "0"
+SavedDrift           := "3000"
+Global PatternType   := "Default"     ; "Default" | "Randomize"
+Global PatternSize   := "Normal"      ; "Normal" (1.0x) | "Large" (1.5x)
+Global AdaptiveDrift := 0             ; 0 = Fixed, 1 = Adaptive
+
+Global CurrentInterval := 3000
+Global CleanStreak     := 0
+
+Global HK_Start := "F2"
+Global HK_Pause := "F3"
+Global HK_Stop  := "F4"
+Global HK_Link  := "F1"
+
+if FileExist(IniFile) {
+    SavedLink     := IniRead(IniFile, "General", "PrivateServer", "")
+    SavedClose    := IniRead(IniFile, "General", "CloseBrowser", "0")
+    SavedDrift    := IniRead(IniFile, "General", "DriftTime", "3000")
+    PatternType   := IniRead(IniFile, "General", "PatternType", "Default")
+    PatternSize   := IniRead(IniFile, "General", "PatternSize", "Normal")
+    AdaptiveDrift := Integer(IniRead(IniFile, "General", "AdaptiveDrift", "0"))
+
+    if (PatternType != "Default" && PatternType != "Randomize")
+        PatternType := "Default"
+    if (PatternSize = "Default" || (PatternSize != "Normal" && PatternSize != "Large"))
+        PatternSize := "Normal"
+    if (SavedDrift = "" || !IsNumber(SavedDrift) || Number(SavedDrift) < 100)
+        SavedDrift := "3000"
+
+    HK_Start := IniRead(IniFile, "Hotkeys", "Start", "F2")
+    HK_Pause := IniRead(IniFile, "Hotkeys", "Pause", "F3")
+    HK_Stop  := IniRead(IniFile, "Hotkeys", "Stop", "F4")
+    HK_Link  := IniRead(IniFile, "Hotkeys", "Link", "F1")
+}
+
+; ============================================================================
+; GUI Setup (Compact Two-Column Layout with Side Info Panel)
+; ============================================================================
+MyGui := Gui("-MaximizeBox", "Alt Robo Macro - spctrl")
+MyGui.SetFont("s9", "Segoe UI")
+
+; --- Left Column: Settings ---
+MyGui.Add("GroupBox", "x12 y10 w346 h166", "Settings")
+
+MyGui.Add("Text", "x24 y33 w68", "Server Link:")
+MyGui.Add("Edit", "x94 y30 w186 h22 vServerLink", SavedLink)
+BtnLaunch := MyGui.Add("Button", "x284 y29 w62 h24", "Launch")
+BtnLaunch.OnEvent("Click", OpenServerLink)
+
+MyGui.Add("Checkbox", "x24 y58 w310 vCloseBrowser Checked" . SavedClose, "Close browser after launch")
+
+MyGui.Add("Text", "x24 y86 w50", "Pattern:")
+DdlPattern := MyGui.Add("DropDownList", "x76 y82 w104 vPatternType Choose" . (PatternType = "Randomize" ? 2 : 1), ["Default", "Randomize"])
+DdlPattern.OnEvent("Change", OnPatternSettingChanged)
+
+MyGui.Add("Text", "x190 y86 w34", "Size:")
+DdlSize := MyGui.Add("DropDownList", "x226 y82 w120 vPatternSize Choose" . (PatternSize = "Large" ? 2 : 1), ["Normal", "Large"])
+DdlSize.OnEvent("Change", OnPatternSettingChanged)
+
+MyGui.Add("Text", "x24 y116 w92", "Drift Check (ms):")
+MyGui.Add("Edit", "x120 y113 w64 h22 vDriftTime Number", SavedDrift)
+ChkAdaptive := MyGui.Add("Checkbox", "x194 y115 w152 vAdaptiveDrift Checked" . AdaptiveDrift, "Adaptive interval")
+ChkAdaptive.OnEvent("Click", OnPatternSettingChanged)
+
+; --- Left Column: Hotkeys ---
+MyGui.Add("GroupBox", "x12 y184 w346 h82", "Hotkeys")
+
+MyGui.Add("Text", "x24 y207 w44", "Start:")
+CtrlHkStart := MyGui.Add("Hotkey", "x70 y204 w104 h22 vHkStart", HK_Start)
+
+MyGui.Add("Text", "x188 y207 w44", "Pause:")
+CtrlHkPause := MyGui.Add("Hotkey", "x234 y204 w112 h22 vHkPause", HK_Pause)
+
+MyGui.Add("Text", "x24 y235 w44", "Stop:")
+CtrlHkStop := MyGui.Add("Hotkey", "x70 y232 w104 h22 vHkStop", HK_Stop)
+
+MyGui.Add("Text", "x188 y235 w44", "Link:")
+CtrlHkLink := MyGui.Add("Hotkey", "x234 y232 w112 h22 vHkLink", HK_Link)
+
+CtrlHkStart.OnEvent("Change", OnHotkeyChanged)
+CtrlHkPause.OnEvent("Change", OnHotkeyChanged)
+CtrlHkStop.OnEvent("Change", OnHotkeyChanged)
+CtrlHkLink.OnEvent("Change", OnHotkeyChanged)
+
+; --- Left Column: Controls & Status ---
+BtnStart := MyGui.Add("Button", "x12 y274 w110 h28", "Start")
+BtnPause := MyGui.Add("Button", "x130 y274 w110 h28", "Pause")
+BtnStop  := MyGui.Add("Button", "x248 y274 w110 h28", "Stop (Exit)")
+
+BtnStart.OnEvent("Click", StartMacro)
+BtnPause.OnEvent("Click", TogglePauseMacro)
+BtnStop.OnEvent("Click", StopMacro)
+
+StatusText := MyGui.Add("Text", "x12 y309 w346 Center c555555", "Status: Idle")
+
+; --- Right Column: Recommended Settings / Info Panel ---
+MyGui.Add("GroupBox", "x368 y10 w230 h316", "Recommended Settings")
+
+MyGui.SetFont("s9 Bold", "Segoe UI")
+MyGui.Add("Text", "x380 y32 w206", "Drift Check Intervals")
+MyGui.SetFont("s8.5 Norm", "Segoe UI")
+MyGui.Add("Text", "x380 y52 w206", "• Pattern Size Normal:`n   2000–5000 ms recommended")
+MyGui.Add("Text", "x380 y88 w206", "• Pattern Size Large:`n   2000–4000 ms recommended")
+
+MyGui.SetFont("s8.5 Bold cB33A00", "Segoe UI")
+MyGui.Add("Text", "x380 y128 w206", "Warning: Using Large may cause your alt to drift out of view of the sprinkler!")
+
+MyGui.SetFont("s9 Bold cDefault", "Segoe UI")
+MyGui.Add("Text", "x380 y178 w206", "Camera Tip")
+MyGui.SetFont("s8.5 Norm", "Segoe UI")
+MyGui.Add("Text", "x380 y198 w206", "Please align your camera to capture the biggest view of the field (optional, but helps).")
+
+MyGui.SetFont("s9 Bold", "Segoe UI")
+MyGui.Add("Text", "x380 y246 w206", "Controls / Adaptive")
+MyGui.SetFont("s8.5 Norm c444444", "Segoe UI")
+MyGui.Add("Text", "x380 y266 w206", "• Pause toggles pause/resume.`n• Adaptive checks faster after drift, then relaxes back to your set ms.")
+
+; --- Bottom Divider & Credits ---
+MyGui.Add("Text", "x12 y334 w586 h1 0x10")
+MyGui.SetFont("s8 c666666", "Segoe UI")
+MyGui.Add("Text", "x14 y341 w582", "made by spectral (spctrl - discord & 45LEGEND_X - Roblox)")
+MyGui.Add("Link", "x14 y358 w582", 'Check out other tools here: <a href="https://github.com/spctrl1">https://github.com/spctrl1</a>')
+
+MyGui.OnEvent("Close", StopMacro)
+RegisterAllHotkeys()
+MyGui.Show("w610 h384")
+
+; ============================================================================
+; Hotkey Management
+; ============================================================================
+NotEditingHotkey(*) {
+    if !WinActive("ahk_id " MyGui.Hwnd)
+        return true
+    try {
+        ctrl := MyGui.FocusedCtrl
+        return !(ctrl && ctrl.Type = "Hotkey")
+    }
+    return true
+}
+
+RegisterAllHotkeys() {
+    HotIf(NotEditingHotkey)
+    if (HK_Start != "")
+        try Hotkey(HK_Start, StartMacro, "On")
+    if (HK_Pause != "")
+        try Hotkey(HK_Pause, TogglePauseMacro, "On")
+    if (HK_Stop != "")
+        try Hotkey(HK_Stop, StopMacro, "On")
+    if (HK_Link != "")
+        try Hotkey(HK_Link, OpenServerLink, "On")
+    HotIf()
+}
+
+OnHotkeyChanged(ctrl, *) {
+    Global HK_Start, HK_Pause, HK_Stop, HK_Link
+    newKey := ctrl.Value
+
+    switch ctrl.Name {
+        case "HkStart": oldKey := HK_Start, cb := StartMacro
+        case "HkPause": oldKey := HK_Pause, cb := TogglePauseMacro
+        case "HkStop":  oldKey := HK_Stop,  cb := StopMacro
+        case "HkLink":  oldKey := HK_Link,  cb := OpenServerLink
+        default: return
+    }
+
+    if (newKey = oldKey)
+        return
+
+    if (newKey != "") {
+        for other in [CtrlHkStart, CtrlHkPause, CtrlHkStop, CtrlHkLink] {
+            if (other != ctrl && other.Value = newKey) {
+                ctrl.Value := oldKey
+                ShowTip("Hotkey '" newKey "' is already in use!")
+                return
+            }
+        }
+    }
+
+    HotIf(NotEditingHotkey)
+    if (oldKey != "")
+        try Hotkey(oldKey, "Off")
+    if (newKey != "") {
+        try {
+            Hotkey(newKey, cb, "On")
+        } catch {
+            ctrl.Value := oldKey
+            if (oldKey != "")
+                try Hotkey(oldKey, cb, "On")
+            HotIf()
+            ShowTip("Invalid hotkey: " newKey)
+            return
+        }
+    }
+    HotIf()
+
+    switch ctrl.Name {
+        case "HkStart": HK_Start := newKey
+        case "HkPause": HK_Pause := newKey
+        case "HkStop":  HK_Stop  := newKey
+        case "HkLink":  HK_Link  := newKey
+    }
+
+    SaveSettings()
+}
+
+; ============================================================================
+; UI & Macro Controls
+; ============================================================================
+OnPatternSettingChanged(*) {
+    Global PatternType, PatternSize, AdaptiveDrift
+    PatternType   := DdlPattern.Text
+    PatternSize   := DdlSize.Text
+    AdaptiveDrift := ChkAdaptive.Value
+    SaveSettings()
+    UpdateStatusText()
+}
+
+GetBaseInterval() {
+    GuiCtrl := MyGui.Submit(false)
+    val := GuiCtrl.DriftTime
+    if (val = "" || !IsNumber(val) || Number(val) < 100)
+        return 3000
+    return Integer(val)
+}
+
+UpdateStatusText() {
+    Global MacroState, PatternType, PatternSize, AdaptiveDrift, CurrentInterval
+    if (MacroState = "Running") {
+        modeStr := AdaptiveDrift ? "Adaptive: " CurrentInterval "ms" : GetBaseInterval() "ms"
+        StatusText.Text := "Status: Running | " PatternType " (" PatternSize ") | " modeStr
+    } else if (MacroState = "Paused") {
+        StatusText.Text := "Status: Paused (Press Pause or Start to resume)"
+    } else {
+        StatusText.Text := "Status: Idle"
+    }
+}
+
+OpenServerLink(*) {
+    GuiCtrl := MyGui.Submit(false)
+    serverUrl := Trim(GuiCtrl.ServerLink)
+    shouldClose := GuiCtrl.CloseBrowser
+
+    if (serverUrl = "") {
+        MsgBox("Please enter a private server link first.", "Missing Link", "Icon!")
+        return
+    }
+
+    SaveSettings()
+
+    try {
+        Run serverUrl
+    } catch as err {
+        MsgBox("Failed to open link:`n" err.Message, "Launch Error", "Iconx")
+        return
+    }
+
+    if (shouldClose = 1) {
+        Sleep 8000
+        for browser in ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"] {
+            if WinExist("ahk_exe " browser)
+                WinClose("ahk_exe " browser)
+        }
+    }
+}
+
+StartMacro(*) {
+    Global MacroState, PatternType, PatternSize, AdaptiveDrift
+    Global CurrentInterval, CleanStreak
+
+    if (MacroState = "Running")
+        return
+
+    PatternType     := DdlPattern.Text
+    PatternSize     := DdlSize.Text
+    AdaptiveDrift   := ChkAdaptive.Value
+    CurrentInterval := GetBaseInterval()
+    CleanStreak     := 0
+    SaveSettings()
+
+    if (!WinActive("Roblox") && WinExist("Roblox"))
+        WinActivate("Roblox")
+
+    wasPaused := (MacroState = "Paused")
+    MacroState := "Running"
+    BtnPause.Text := "Pause"
+    UpdateStatusText()
+
+    ShowTip((wasPaused ? "Macro Resumed" : "Macro Started")
+        . "`nPattern: " PatternType " (" PatternSize ")"
+        . "`nDrift: " CurrentInterval "ms" . (AdaptiveDrift ? " (Adaptive)" : ""), 2000)
+
+    SetTimer CompensateDrift, -CurrentInterval
+    SetTimer EnsureMovementLoop, -10
+}
+
+TogglePauseMacro(*) {
+    Global MacroState, isDrifting
+
+    if (MacroState = "Paused") {
+        StartMacro()
+        return
+    }
+
+    if (MacroState != "Running") {
+        ShowTip("Macro is not running", 1000)
+        return
+    }
+
+    MacroState := "Paused"
+    isDrifting := false
+    SetTimer CompensateDrift, 0
+    LiftKeys()
+
+    BtnPause.Text := "Resume"
+    UpdateStatusText()
+    ShowTip("Macro Paused (press Pause again to resume)", 1400)
+}
+
+StopMacro(*) {
+    Global MacroState, isDrifting
+
+    MacroState := "Idle"
+    isDrifting := false
+    SetTimer CompensateDrift, 0
+    LiftKeys()
+    SaveSettings()
+    ExitApp()
+}
+
+; ============================================================================
+; Movement Patterns (Default & Zero-Net-Travel Randomize)
+; ============================================================================
+EnsureMovementLoop() {
+    Global MacroState, LoopActive
+    if (MacroState != "Running")
+        return
+    if LoopActive {
+        SetTimer EnsureMovementLoop, -25
+        return
+    }
+    MovementLoop()
+}
+
+MovementLoop() {
+    Global MacroState, LoopActive, NeedsInit, isDrifting, DriftTriggered
+    Global PatternType, PatternSize
+
+    if LoopActive
+        return
+    LoopActive := true
+
+    try {
+        if NeedsInit {
+            Send "{1 down}"
+            Sleep 50
+            Send "{1 up}"
+
+            Loop 11 {
+                if (MacroState != "Running")
+                    return
+                Send "{PgUp}"
+                Sleep 5
+            }
+            NeedsInit := false
+        }
+
+        Loop {
+            if (MacroState != "Running")
+                break
+
+            while isDrifting {
+                if (MacroState != "Running")
+                    break 2
+                Sleep 15
+            }
+
+            DriftTriggered := false
+            Mult := (PatternSize = "Large") ? 1.5 : 1.0
+
+            Send "{LButton down}"
+
+            if (PatternType = "Randomize") {
+                RunRandomizeCycle(Mult)
+            } else {
+                RunDefaultCycle(Mult)
+            }
+        }
+    } finally {
+        LiftKeys()
+        LoopActive := false
+    }
+}
+
+RunDefaultCycle(Mult) {
+    Step300 := Round(300 * Mult)
+    Step403 := Round(403 * Mult)
+
+    if !MoveStep(["w"], Step300)
+        return false
+    if !MoveStep(["d", "s"], Step403)
+        return false
+    if !MoveStep(["a"], Step300)
+        return false
+    if !MoveStep(["s"], Step300)
+        return false
+    if !MoveStep(["w", "d"], Step403)
+        return false
+    if !MoveStep(["a"], Step300)
+        return false
+    return true
+}
+
+; Generates a ~1.0–1.5s cycle of WASD moves (50–300ms each, scaled by Mult)
+; with exact zero net travel (sum W == sum S, sum A == sum D) and no repeat keys.
+RunRandomizeCycle(Mult) {
+    Global LastRandKey
+
+    MinStep := Round(50 * Mult)
+    MaxStep := Round(300 * Mult)
+
+    ; Total hold time = 2*(BudgetX + BudgetY) => ~800–1400ms + inter-step gaps (~1000–1600ms)
+    BudgetX := Random(Round(200 * Mult), Round(350 * Mult))
+    BudgetY := Random(Round(200 * Mult), Round(350 * Mult))
+
+    Pools := Map(
+        "w", SplitBudget(BudgetY, MinStep, MaxStep),
+        "s", SplitBudget(BudgetY, MinStep, MaxStep),
+        "d", SplitBudget(BudgetX, MinStep, MaxStep),
+        "a", SplitBudget(BudgetX, MinStep, MaxStep)
+    )
+
+    Remaining := Pools["w"].Length + Pools["s"].Length + Pools["d"].Length + Pools["a"].Length
+
+    while (Remaining > 0) {
+        Chosen := ""
+
+        ; Guarantee we never end up forced into repeating the same key
+        for k in ["w", "a", "s", "d"] {
+            if (k != LastRandKey && Pools[k].Length * 2 > Remaining) {
+                Chosen := k
+                break
+            }
+        }
+
+        if (Chosen = "") {
+            Candidates := []
+            for k in ["w", "a", "s", "d"] {
+                if (k != LastRandKey && Pools[k].Length > 0)
+                    Candidates.Push(k)
+            }
+            if (Candidates.Length = 0)
+                break
+            Chosen := Candidates[Random(1, Candidates.Length)]
+        }
+
+        dur := Pools[Chosen].Pop()
+        LastRandKey := Chosen
+        Remaining--
+
+        if !MoveStep([Chosen], dur, 35)
+            return false
+    }
+    return true
+}
+
+SplitBudget(totalMs, minStep, maxStep) {
+    if (totalMs > maxStep) {
+        minFirst := Max(minStep, totalMs - maxStep)
+        maxFirst := Min(maxStep, totalMs - minStep)
+        m1 := Random(minFirst, maxFirst)
+        return [m1, totalMs - m1]
+    }
+    if (totalMs >= minStep * 2 && Random(0, 1) = 1) {
+        m1 := Random(minStep, totalMs - minStep)
+        return [m1, totalMs - m1]
+    }
+    return [totalMs]
+}
+
+MoveStep(keys, holdMs, gapMs := 50) {
+    Global isDrifting
+
+    for k in keys
+        Send "{" k " down}"
+
+    ok := SafeSleep(holdMs)
+
+    if !isDrifting {
+        for k in keys
+            Send "{" k " up}"
+    }
+
+    if !ok
+        return false
+
+    return SafeSleep(gapMs)
+}
+
+SafeSleep(duration) {
+    Global MacroState, isDrifting, DriftTriggered
+    EndTime := A_TickCount + duration
+    while (A_TickCount < EndTime) {
+        if (MacroState != "Running" || isDrifting || DriftTriggered)
+            return false
+        Sleep 10
+    }
+    return true
+}
+
+; ============================================================================
+; Fast Pixel Scanner (ImagePut Memory Scan -> Automatic Native Fallback)
+; ============================================================================
+FastPixelSearch(&FoundX, &FoundY, x1, y1, x2, y2, WinX, WinY, TargetColor, Variation) {
+    Global _IPB
+
+    w := x2 - x1 + 1
+    h := y2 - y1 + 1
+    if (w <= 0 || h <= 0)
+        return false
+
+    if _IPB {
+        try {
+            buf := _IPB([WinX + x1, WinY + y1, w, h])
+            xy := buf.PixelSearch(TargetColor, Variation)
+            if xy {
+                if (xy is Array) {
+                    FoundX := x1 + xy[1]
+                    FoundY := y1 + xy[2]
+                } else {
+                    FoundX := x1 + xy.x
+                    FoundY := y1 + xy.y
+                }
+                return true
+            }
+            return false
+        }
+    }
+
+    return PixelSearch(&FoundX, &FoundY, x1, y1, x2, y2, TargetColor, Variation)
+}
+
+; ============================================================================
+; Drift Compensation (Resolution-Scaled + Adaptive Interval + ImagePut)
+; ============================================================================
+CompensateDrift() {
+    Global MacroState, isDrifting, DriftTriggered
+    Global AdaptiveDrift, CurrentInterval, CleanStreak
+
+    if (MacroState != "Running")
+        return
+
+    BaseInterval := GetBaseInterval()
+    Outcome := "Skip"    ; "Centered" | "Drifted" | "Lost" | "Skip"
+
+    try {
+        if !WinActive("Roblox")
+            return
+
+        TargetColor := 0x01D8FF
+        Variation   := 15
+
+        try {
+            WinGetClientPos(&WinX, &WinY, &WinW, &WinH, "Roblox")
+        } catch {
+            return
+        }
+        if (WinW <= 0 || WinH <= 0)
+            return
+
+        CenterX     := WinW / 2
+        CenterY     := WinH / 2
+        ScanY_Start := Integer(WinH * 0.10)
+        ScanY_End   := Integer(WinH * 0.90)
+        DeadZoneX   := WinW * 0.05
+        DeadZoneY   := WinH * 0.05
+
+        ; Scale movement durations by window height (Roblox locks vertical FOV,
+        ; so 1080 / WinH normalizes 720p, 1080p, 1440p, and split alt windows identically)
+        ScaleRef := 1080.0 / WinH
+        RoiPad   := Max(100, Round(200 * (WinH / 1080.0)))
+
+        ; Stage 1: Scan ONLY the small center deadzone first
+        DZ_X1 := Max(0, Integer(CenterX - DeadZoneX))
+        DZ_Y1 := Max(ScanY_Start, Integer(CenterY - DeadZoneY))
+        DZ_X2 := Min(WinW - 1, Integer(CenterX + DeadZoneX))
+        DZ_Y2 := Min(WinH - 1, Min(ScanY_End, Integer(CenterY + DeadZoneY)))
+
+        if FastPixelSearch(&FoundX, &FoundY, DZ_X1, DZ_Y1, DZ_X2, DZ_Y2, WinX, WinY, TargetColor, Variation) {
+            Outcome := "Centered"
+            return
+        }
+
+        ; Stage 2: Scan full vertical band
+        if !FastPixelSearch(&FoundX, &FoundY, 0, ScanY_Start, WinW - 1, ScanY_End, WinX, WinY, TargetColor, Variation) {
+            Outcome := "Lost"
+            return
+        }
+
+        ; Drift confirmed: take control and re-center diagonally
+        Outcome        := "Drifted"
+        isDrifting     := true
+        DriftTriggered := true
+        LiftKeys()
+
+        LoopLimit := 0
+
+        try {
+            Loop {
+                if (MacroState != "Running" || LoopLimit >= 40)
+                    break
+
+                if (LoopLimit > 0) {
+                    RoiX1 := Max(0, FoundX - RoiPad)
+                    RoiY1 := Max(ScanY_Start, FoundY - RoiPad)
+                    RoiX2 := Min(WinW - 1, FoundX + RoiPad)
+                    RoiY2 := Min(ScanY_End, FoundY + RoiPad)
+
+                    Found := FastPixelSearch(&FoundX, &FoundY, RoiX1, RoiY1, RoiX2, RoiY2, WinX, WinY, TargetColor, Variation)
+                    if !Found
+                        Found := FastPixelSearch(&FoundX, &FoundY, 0, ScanY_Start, WinW - 1, ScanY_End, WinX, WinY, TargetColor, Variation)
+                    if !Found
+                        break
+                }
+
+                DiffX := FoundX - CenterX
+                DiffY := FoundY - CenterY
+
+                if (Abs(DiffX) < DeadZoneX && Abs(DiffY) < DeadZoneY)
+                    break
+
+                KeyX := "", DurX := 0
+                KeyY := "", DurY := 0
+
+                if (Abs(DiffX) > DeadZoneX) {
+                    KeyX := (DiffX > 0) ? "d" : "a"
+                    DurX := Round(Min(Max(Abs(DiffX) * ScaleRef * 0.8, 25), 260))
+                }
+
+                if (Abs(DiffY) > DeadZoneY) {
+                    KeyY := (DiffY > 0) ? "s" : "w"
+                    DurY := Round(Min(Max(Abs(DiffY) * ScaleRef * 0.8, 25), 260))
+                }
+
+                if (DurX > 0 && DurY > 0) {
+                    Send "{" KeyX " down}{" KeyY " down}"
+                    if (DurX <= DurY) {
+                        Sleep DurX
+                        Send "{" KeyX " up}"
+                        if (DurY > DurX)
+                            Sleep (DurY - DurX)
+                        Send "{" KeyY " up}"
+                    } else {
+                        Sleep DurY
+                        Send "{" KeyY " up}"
+                        Sleep (DurX - DurY)
+                        Send "{" KeyX " up}"
+                    }
+                } else if (DurX > 0) {
+                    Send "{" KeyX " down}"
+                    Sleep DurX
+                    Send "{" KeyX " up}"
+                } else if (DurY > 0) {
+                    Send "{" KeyY " down}"
+                    Sleep DurY
+                    Send "{" KeyY " up}"
+                }
+
+                LoopLimit++
+                Sleep 20
+            }
+        } finally {
+            LiftKeys()
+            isDrifting := false
+        }
+    } finally {
+        if (MacroState = "Running") {
+            if AdaptiveDrift {
+                if (Outcome = "Drifted") {
+                    CleanStreak     := 0
+                    CurrentInterval := Min(BaseInterval, Max(500, Round(BaseInterval * 0.25)))
+                } else if (Outcome = "Centered") {
+                    CleanStreak++
+                    if (CurrentInterval < BaseInterval)
+                        CurrentInterval := Min(BaseInterval, Round(CurrentInterval * 1.45))
+                } else if (Outcome = "Lost") {
+                    CurrentInterval := Min(BaseInterval, 1000)
+                } else {
+                    CurrentInterval := BaseInterval
+                }
+            } else {
+                CurrentInterval := BaseInterval
+            }
+
+            UpdateStatusText()
+            SetTimer CompensateDrift, -CurrentInterval
+        }
+    }
+}
+
+; ============================================================================
+; Helpers
+; ============================================================================
+LiftKeys() {
+    Send "{LButton up}{w up}{a up}{s up}{d up}"
+}
+
+ShowTip(msg, duration := 1500) {
+    ToolTip msg
+    SetTimer ToolTip, -duration
+}
+
+SaveSettings() {
+    Saved := MyGui.Submit(false)
+    IniWrite(Saved.ServerLink, IniFile, "General", "PrivateServer")
+    IniWrite(Saved.CloseBrowser, IniFile, "General", "CloseBrowser")
+    IniWrite(Saved.DriftTime, IniFile, "General", "DriftTime")
+    IniWrite(DdlPattern.Text, IniFile, "General", "PatternType")
+    IniWrite(DdlSize.Text, IniFile, "General", "PatternSize")
+    IniWrite(ChkAdaptive.Value, IniFile, "General", "AdaptiveDrift")
+
+    IniWrite(HK_Start, IniFile, "Hotkeys", "Start")
+    IniWrite(HK_Pause, IniFile, "Hotkeys", "Pause")
+    IniWrite(HK_Stop,  IniFile, "Hotkeys", "Stop")
+    IniWrite(HK_Link,  IniFile, "Hotkeys", "Link")
+}
+
